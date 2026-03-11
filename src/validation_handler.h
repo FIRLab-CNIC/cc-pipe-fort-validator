@@ -33,7 +33,7 @@ struct validation_handler {
 	/** Generic user-defined argument for the functions above. */
 	void *arg;
 };
-
+struct validation_handler const * get_current_threads_handler(void);
 int vhandler_handle_roa_v4(uint32_t, struct ipv4_prefix const *, uint8_t);
 int vhandler_handle_roa_v6(uint32_t, struct ipv6_prefix const *, uint8_t);
 int vhandler_handle_router_key(unsigned char const *, struct asn_range const *,

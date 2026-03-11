@@ -97,7 +97,7 @@ BN_create(void)
 	return result;
 }
 
-static void
+void
 serial_cleanup(struct rrdp_serial *serial)
 {
 	BN_free(serial->num);

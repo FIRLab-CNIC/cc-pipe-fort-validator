@@ -35,6 +35,12 @@ sarray_create(size_t elem_size, sarray_cmp cmp)
 }
 
 void
+sarray_get_inner(struct sorted_array *sarray, void** array,unsigned int* count){
+	*array = sarray->array;
+	*count = sarray->count;
+}
+
+void
 sarray_get(struct sorted_array *sarray)
 {
 	sarray->refcount++;

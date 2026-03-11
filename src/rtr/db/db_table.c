@@ -3,13 +3,9 @@
 #include <errno.h>
 
 #include "alloc.h"
-#include "data_structure/uthash.h"
 #include "log.h"
 
-struct hashable_roa {
-	struct vrp data;
-	UT_hash_handle hh;
-};
+
 
 struct hashable_key {
 	struct router_key data;
@@ -55,7 +51,7 @@ db_table_destroy(struct db_table *table)
 	free(table);
 }
 
-static int
+int
 add_roa(struct db_table *table, struct hashable_roa *new)
 {
 	struct hashable_roa *old;
@@ -134,6 +130,41 @@ db_table_foreach_roa(struct db_table const *table, vrp_foreach_cb cb, void *arg)
 
 	return 0;
 }
+
+int
+db_table_roa_to_ffivrp(struct db_table *table, struct FFIVRP** vrps)
+{
+	struct hashable_roa *node, *tmp;
+	int error;
+	*vrps = malloc(HASH_COUNT(table->roas) * sizeof(struct FFIVRP));
+	unsigned int i = 0;
+	HASH_ITER(hh, table->roas, node, tmp) {
+		(*vrps)[i].asn = node->data.asn;
+		(*vrps)[i].max_length = node->data.max_prefix_length;
+		(*vrps)[i].prefix_len = node->data.prefix_length;
+		if (node->data.addr_fam == AF_INET) {
+			memcpy(&(*vrps)[i].addr.ipv4, &node->data.prefix.v4, 4);
+			(*vrps)[i].resource_type = 0;
+		} else {
+			memcpy(&(*vrps)[i].addr.ipv6, &node->data.prefix.v6, 16);
+			(*vrps)[i].resource_type = 1;
+		}
+		i++;
+	}
+
+	struct hashable_roa *roa, *tmpr;
+
+	if (table == NULL)
+		return;
+
+	HASH_ITER(hh, table->roas, roa, tmpr) {
+		HASH_DEL(table->roas, roa);
+		free(roa);
+	}
+	table->roas = NULL;
+	return 0;
+}
+
 
 int
 db_table_foreach_router_key(struct db_table const *table,

@@ -3,20 +3,28 @@
 
 #include "rtr/db/delta.h"
 #include "types/address.h"
+#include "data_structure/uthash.h"
+#include "cc_pipe_header.h"
 
 struct db_table;
 
+struct hashable_roa {
+	struct vrp data;
+	UT_hash_handle hh;
+};
+
 struct db_table *db_table_create(void);
 void db_table_destroy(struct db_table *);
-
+int add_roa(struct db_table *table, struct hashable_roa *new);
 int db_table_join(struct db_table *, struct db_table *);
 
 unsigned int db_table_roa_count(struct db_table *);
 unsigned int db_table_router_key_count(struct db_table *);
 
 int db_table_foreach_roa(struct db_table const *, vrp_foreach_cb, void *);
-void db_table_remove_roa(struct db_table *, struct vrp const *);
+int db_table_roa_to_ffivrp(struct db_table *table, struct FFIVRP** vrps);
 
+void db_table_remove_roa(struct db_table *, struct vrp const *);
 int db_table_foreach_router_key(struct db_table const *, router_key_foreach_cb,
     void *);
 void db_table_remove_router_key(struct db_table *, struct router_key const *);

@@ -4,7 +4,10 @@
 #include "types/address.h"
 
 struct resources_ipv4;
-
+struct r4_node {
+	uint32_t min; /* This is an IPv4 address in host byte order */
+	uint32_t max; /* This is an IPv4 address in host byte order */
+};
 struct resources_ipv4 *res4_create(void);
 void res4_get(struct resources_ipv4 *);
 void res4_put(struct resources_ipv4 *);

@@ -6,7 +6,7 @@
 /*
  * Never returns NULL by contract.
  */
-static struct validation_handler const *
+struct validation_handler const *
 get_current_threads_handler(void)
 {
 	struct validation_handler const *handler;

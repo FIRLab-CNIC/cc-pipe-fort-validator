@@ -45,7 +45,6 @@ void
 darray_add(struct deltas_array *darray, struct deltas *addend)
 {
 	unsigned int first;
-
 	if (darray->len < config_get_deltas_lifetime()) {
 		darray->array[darray->len] = addend;
 		darray->last = darray->len;
@@ -91,7 +90,7 @@ darray_foreach_since(struct deltas_array *darray, unsigned int from,
 		error = cb(darray->array[j], arg);
 		if (error)
 			return error;
-	}
+		}
 
 	return 0;
 

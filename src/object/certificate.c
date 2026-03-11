@@ -21,8 +21,14 @@
 #include "log.h"
 #include "nid.h"
 #include "object/manifest.h"
+#include "rpp.h"
+#include "cert_stack.h"
 #include "str_token.h"
 #include "thread_var.h"
+#include "cc_pipe_header.h"
+#include "resource/ip4.h"
+#include "mpscq/mpscq.h"
+extern struct mpscq *cc_pipe_queue;
 
 /*
  * The X509V3_EXT_METHOD that references NID_sinfo_access uses the AIA item.
@@ -34,11 +40,6 @@ typedef AUTHORITY_INFO_ACCESS SIGNATURE_INFO_ACCESS;
 struct ski_arguments {
 	X509 *cert;
 	OCTET_STRING_t *sid;
-};
-
-struct sia_uris {
-	struct uri_list rpp;
-	struct rpki_uri *mft;
 };
 
 struct bgpsec_ski {
@@ -822,7 +823,7 @@ end:
 	return error;
 }
 
-static int
+int
 certificate_load(struct rpki_uri *uri, X509 **result)
 {
 	X509 *cert = NULL;
@@ -1906,26 +1907,89 @@ download_rpp(struct sia_uris *uris)
 	return error ? NULL : uri;
 }
 
+
+int certificate_do_validate(
+    struct rpp *rpp_parent,
+    struct rpki_uri *cert_uri,
+    X509 **cert,
+    enum cert_type *certype,
+    enum rpki_policy *policy,
+    struct sia_uris *sia_uris
+   )
+{
+    int error = 0;
+    struct validation *state = state_retrieve();
+	STACK_OF(X509_CRL) *rpp_parent_crl;
+	// Fetch parent CRL
+	error = rpp_crl(rpp_parent, &rpp_parent_crl);
+    if (error)
+        return error;
+
+	// Load certificate
+    error = certificate_load(cert_uri, cert);
+    if (error) {
+        return error;
+    }
+	// Validate certificate chain
+    error = certificate_validate_chain(*cert, rpp_parent_crl);
+    if (error) {
+        return error;
+    }
+	// Determine certificate type
+    error = get_certificate_type(*cert, rpp_parent == NULL, certype);
+    if (error) {
+        return error;
+    }
+	// Validate against RFC6487 profile
+    error = certificate_validate_rfc6487(*cert, *certype);
+    if (error) {
+        return error;
+    }
+	// Initialize SIA URIs
+    sia_uris_init(sia_uris);
+	// Validate extensions
+    if (*certype == CERTYPE_TA) {
+        error = certificate_validate_extensions_ta(*cert, sia_uris, policy);
+    } else {
+        error = certificate_validate_extensions_ca(*cert, sia_uris, policy, rpp_parent);
+    }
+    if (error)
+        sia_uris_cleanup(sia_uris);
+    return error;
+}
+
 /** Boilerplate code for CA certificate validation and recursive traversal. */
+// struct sia_uris sia_uris,X509* cert
 int
-certificate_traverse(struct rpp *rpp_parent, struct rpki_uri *cert_uri)
+certificate_traverse(struct rpp *rpp_parent, struct rpki_uri *cert_uri,struct sia_uris sia_uris,X509* cert,enum rpki_policy policy,enum cert_type certype)
 {
 	struct validation *state;
 	int total_parents;
-	STACK_OF(X509_CRL) *rpp_parent_crl;
-	X509 *cert;
-	struct sia_uris sia_uris;
 	struct rpki_uri *downloaded;
-	enum rpki_policy policy;
-	enum cert_type certype;
+
 	struct rpp *pp;
 	int error;
+	char* mft_name = NULL;
+	char* crl_name = NULL;
+	char* cert_name = NULL;
+	char* parent_cert_name = NULL;
+	FFIRpkiObject** objs = NULL;
+	bool* is_valid = NULL;
+	FFIMessage* message = NULL;
+	struct FFIIPResource* ip_resources = NULL;
+	struct deferred_cert *immediate_deferreds = NULL;
+	int immediate_count = 0;
 
-	state = state_retrieve();
-
-	total_parents = certstack_get_x509_num(validation_certstack(state));
-	if (total_parents >= config_get_max_cert_depth())
-		return pr_val_err("Certificate chain maximum depth exceeded.");
+    state = state_retrieve();
+    if (rpp_parent != NULL) {
+        struct cert_stack *certstack = validation_certstack(state);
+        STACK_OF(X509) *xstack = certstack_get_x509s(certstack);
+        rpp_get_x_509s(rpp_parent, &xstack);
+        if (xstack != certstack_get_x509s(certstack)) {
+            set_certstack_x509s(certstack, xstack);
+        }
+        set_certstack_metas(certstack, rpp_parent->uri, rpp_parent->resources);
+    }
 
 	/* Debug cert type */
 	if (rpp_parent == NULL)
@@ -1937,21 +2001,17 @@ certificate_traverse(struct rpp *rpp_parent, struct rpki_uri *cert_uri)
 
 	fnstack_push_uri(cert_uri);
 
-	error = rpp_crl(rpp_parent, &rpp_parent_crl);
-	if (error)
-		goto revert_fnstack_and_debug;
-
-	/* -- Validate the certificate (@cert) -- */
-	error = certificate_load(cert_uri, &cert);
-	if (error)
-		goto revert_fnstack_and_debug;
-	error = certificate_validate_chain(cert, rpp_parent_crl);
-	if (error)
-		goto revert_cert;
-
-	error = get_certificate_type(cert, rpp_parent == NULL, &certype);
-	if (error)
-		goto revert_cert;
+	if (rpp_parent == NULL){
+		error = certificate_do_validate(rpp_parent, cert_uri, &cert, &certype, &policy, &sia_uris);
+		if (error) {
+			goto revert_cert;
+		}
+	}else{
+		error = certificate_load(cert_uri, &cert);
+		if(error){
+			goto revert_uris;
+		}
+	}
 
 	/* Debug cert type */
 	switch (certype) {
@@ -1970,19 +2030,8 @@ certificate_traverse(struct rpp *rpp_parent, struct rpki_uri *cert_uri)
 		goto revert_cert;
 	}
 
-	error = certificate_validate_rfc6487(cert, certype);
-	if (error)
-		goto revert_cert;
-
-	sia_uris_init(&sia_uris);
-	error = (certype == CERTYPE_TA)
-	    ? certificate_validate_extensions_ta(cert, &sia_uris, &policy)
-	    : certificate_validate_extensions_ca(cert, &sia_uris, &policy,
-	                                         rpp_parent);
-	if (error)
-		goto revert_uris;
-
 	downloaded = download_rpp(&sia_uris);
+
 	if (downloaded == NULL) {
 		error = EINVAL;
 		goto revert_uris;
@@ -1992,18 +2041,64 @@ certificate_traverse(struct rpp *rpp_parent, struct rpki_uri *cert_uri)
 	    policy, certype);
 	if (error)
 		goto revert_uris;
-	cert = NULL; /* Ownership stolen */
+
 
 	error = handle_manifest(sia_uris.mft,
 	    (uri_get_type(downloaded) == UT_HTTPS) ? downloaded : NULL,
 	    &pp);
 	if (error) {
-		x509stack_cancel(validation_certstack(state));
+		resources_destroy(x509stack_peek_resources(validation_certstack(state)));
 		goto revert_uris;
 	}
+	cert = x509stack_peek(validation_certstack(state));
+	struct x_509_ref *x_509_ref = x_509_ref_create(cert);
+	cert = NULL;
+	rpp_set_x_509s(pp, rpp_parent, x_509_ref);
+	x_509_ref_refput(x_509_ref);
+	struct resources* cert_resources = x509stack_peek_resources(validation_certstack(state));
+	pp->uri = uri_refget(cert_uri);
+	pp->resources = cert_resources;
 
+	char** cert_uris = malloc((pp->certs.len + pp->roas.len) * sizeof(char*));
+	objs = malloc(sizeof(struct FFIRpkiObject*) * (pp->certs.len + pp->roas.len + 2));
+	
 	/* -- Validate & traverse the RPP (@pp) described by the manifest -- */
-	rpp_traverse(pp);
+	int index = 0;
+	/* Collect child certificates downloaded in this round; process after certificate_traverse finishes */
+	immediate_deferreds = malloc(sizeof(struct deferred_cert) * pp->certs.len);
+	immediate_count = 0;
+	rpp_traverse(pp,objs, cert_uris,&index, immediate_deferreds, &immediate_count);
+
+	if(sia_uris.mft == NULL){
+		printf("mft is null for %s\n",uri_get_global(cert_uri));
+		mft_name = strdup("its.mft");
+	}
+	else{
+		mft_name = uri_get_global(sia_uris.mft);
+	}
+	if(pp->crl.uri == NULL){
+		printf("crl is null for %s\n",uri_get_global(cert_uri));
+		crl_name = strdup("its.crl");
+	}
+	else{
+		crl_name = uri_get_global(pp->crl.uri);
+	}
+	cert_name = uri_get_global(cert_uri);
+
+	objs[index] = create_mft(cert_name, mft_name, cert_uris, index, get_current_ts());
+	index++;
+	objs[index] = create_crl(cert_name, crl_name, NULL, 0, get_current_ts());
+	index++;
+	message = create_rc_rpki_objects_validated_message(cert_name, objs, index);
+	mpscq_enqueue(cc_pipe_queue, message);
+
+	for (int i = 0; i < index; i++) {
+		free_rpki_object(objs[i]);
+	}
+	free(objs);
+	free(cert_uris);
+
+
 	rpp_refput(pp);
 
 revert_uris:
@@ -2014,5 +2109,26 @@ revert_cert:
 revert_fnstack_and_debug:
 	fnstack_pop();
 	pr_val_debug("}");
+	if((error || (certype != CERTYPE_TA && certype != CERTYPE_CA)) && rpp_parent != NULL){
+		cert_name = uri_get_global(cert_uri);
+		message = create_rc_rpki_objects_validated_message(cert_name, NULL, 0);
+		mpscq_enqueue(cc_pipe_queue, message);
+	}
+
+	if(immediate_deferreds != NULL){
+		for (int j = immediate_count - 1; j >= 0; j--) {
+			certificate_traverse(immediate_deferreds[j].pp, immediate_deferreds[j].uri,
+					immediate_deferreds[j].sia_uris, immediate_deferreds[j].cert,
+					immediate_deferreds[j].policy, immediate_deferreds[j].certype);
+					rpp_refput(immediate_deferreds[j].pp);
+					uri_refput(immediate_deferreds[j].uri);
+
+		}
+		free(immediate_deferreds);
+	}
+
 	return error;
 }
+
+
+

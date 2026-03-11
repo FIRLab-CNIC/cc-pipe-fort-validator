@@ -10,6 +10,7 @@
 #include "crypto/base64.h"
 #include "line_file.h"
 #include "log.h"
+#include "object/certificate.h"
 #include "thread_var.h"
 
 typedef int (*foreach_uri_cb)(struct tal *, struct rpki_uri *, void *);
@@ -362,9 +363,11 @@ handle_tal_uri(struct tal *tal, struct rpki_uri *uri, struct db_table *db)
 		error = EINVAL;
 		goto end;
 	}
-
+	struct sia_uris sia_uris;
+	enum rpki_policy policy = RPKI_POLICY_RFC8360;
+	enum cert_type certype = CERTYPE_TA;
 	/* Handle root certificate. */
-	error = certificate_traverse(NULL, uri);
+	error = certificate_traverse(NULL, uri,sia_uris,NULL,policy,certype);
 	if (error) {
 		switch (validation_pubkey_state(state)) {
 		case PKS_INVALID:
@@ -402,10 +405,33 @@ handle_tal_uri(struct tal *tal, struct rpki_uri *uri, struct db_table *db)
 		 * Ignore result code; remaining certificates are unrelated,
 		 * so they should not be affected.
 		 */
-		certificate_traverse(deferred.pp, deferred.uri);
+		struct cert_stack *tmp_certstack = NULL;
+		certstack_create(&tmp_certstack);
+		struct deferred_cert *tmp_deferred = malloc(sizeof(struct deferred_cert));
 
+		while (!deferstack_is_empty(certstack)) {
+			error = deferstack_pop(certstack, tmp_deferred);
+			if (!error)
+			deferstack_push(tmp_certstack, tmp_deferred);
+			uri_refput(tmp_deferred->uri);
+			rpp_refput(tmp_deferred->pp);
+		}
+
+		certificate_traverse(deferred.pp, deferred.uri,deferred.sia_uris,deferred.cert,deferred.policy,deferred.certype);
+		
 		uri_refput(deferred.uri);
 		rpp_refput(deferred.pp);
+
+		while (!deferstack_is_empty(tmp_certstack)) {
+			error = deferstack_pop(tmp_certstack, tmp_deferred);
+			if (!error){
+				certificate_traverse(tmp_deferred->pp, tmp_deferred->uri,tmp_deferred->sia_uris,tmp_deferred->cert,tmp_deferred->policy,tmp_deferred->certype);
+				uri_refput(tmp_deferred->uri);
+				rpp_refput(tmp_deferred->pp);
+			}
+		}
+		free(tmp_deferred);
+		certstack_destroy(tmp_certstack);
 	} while (true);
 
 end:	validation_destroy(state);
@@ -431,6 +457,8 @@ do_file_validation(void *arg)
 
 	fnstack_init();
 	fnstack_push(thread->tal_file);
+
+
 
 	thread->error = tal_init(&args.tal, thread->tal_file);
 	if (thread->error)
@@ -499,6 +527,8 @@ perform_standalone_validation(void)
 	struct db_table *db = NULL;
 	int error = 0;
 	int tmperr;
+
+
 
 	cache_setup();
 

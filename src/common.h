@@ -54,5 +54,6 @@ int mkdir_p(char const *, bool);
 int delete_dir_recursive_bottom_up(char const *);
 
 int get_current_time(time_t *);
+int64_t get_current_ts();
 
 #endif /* SRC_RTR_COMMON_H_ */

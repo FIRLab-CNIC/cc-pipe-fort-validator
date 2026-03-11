@@ -618,6 +618,39 @@ cache_download(struct rpki_cache *cache, struct rpki_uri *uri, bool *changed)
 	return error;
 }
 
+/*
+ * Checks if URI was recently downloaded without triggering actual download.
+ * Returns true if the URI was recently downloaded and the file exists.
+ */
+bool
+cache_was_recently_downloaded(struct rpki_cache *cache, struct rpki_uri *uri)
+{
+	struct rpki_uri *url;
+	struct cache_node *node;
+	int error;
+
+	error = get_url(uri, cache->tal, &url);
+	if (error)
+		return false;
+
+	node = find_node(cache, url);
+	if (node != NULL) {
+		uri_refput(url);
+		
+		// Check whether it was recently downloaded successfully
+		if (was_recently_downloaded(cache, node) && node->attempt.result == 0) {
+			// Verify the file really exists
+			error = file_exists(uri_get_local(node->url));
+			return (error == 0);
+		}
+		
+		return false;
+	} else {
+		uri_refput(url);
+		return false;
+	}
+}
+
 static int
 download(struct rpki_cache *cache, struct rpki_uri *uri, bool use_rrdp,
     uris_dl_cb cb, void *arg)

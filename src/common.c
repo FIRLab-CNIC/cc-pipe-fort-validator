@@ -420,3 +420,14 @@ get_current_time(time_t *result)
 	*result = now;
 	return 0;
 }
+
+int64_t get_current_ts() {
+    struct timeval tv;
+    if (gettimeofday(&tv, NULL) == -1) {
+        perror("gettimeofday failed");
+        return -1; // Indicate error
+    }
+    long long milliseconds = (long long)tv.tv_sec * 1000LL + (long long)tv.tv_usec / 1000;
+    int64_t validation_ts = milliseconds;
+    return validation_ts;
+}

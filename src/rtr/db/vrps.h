@@ -12,6 +12,46 @@
 #include "types/delta.h"
 #include "types/serial.h"
 
+struct state {
+	/**
+	 * All the current valid ROAs.
+	 *
+	 * Can be NULL, so handle gracefully.
+	 * (We use this to know we're supposed to generate a @deltas entry
+	 * during the current iteration.)
+	 */
+	struct db_table *base;
+	/** DB changes to @base over time. */
+	struct deltas_array *deltas;
+
+	/*
+	 * Last valid SLURM applied to base.
+	 *
+	 * Doesn't need locking, because the only writer is also the only
+	 * reader.
+	 */
+	struct db_slurm *slurm;
+
+	/*
+	 * This is the serial number of base.
+	 *
+	 * At least one RTR client implementation (Cloudflare's rpki-rtr-client)
+	 * malfunctions if the validator uses zero as the first serial, so this
+	 * value behaves as follows:
+	 *
+	 * serial = 0. After every successful validation cycle, serial++.
+	 *
+	 * Do not use this value to check whether we already finished our first
+	 * validation. (Use base != NULL for that.) Zero is totally a valid
+	 * serial, particularly when the integer wraps.
+	 *
+	 * TODO (fine) this should probably be moved to struct db_table.
+	 */
+	serial_t serial;
+	uint16_t v0_session_id;
+	uint16_t v1_session_id;
+};
+
 int vrps_init(void);
 void vrps_destroy(void);
 

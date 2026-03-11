@@ -90,6 +90,49 @@ struct cert_stack {
 	struct metadata_stack metas;
 };
 
+void
+set_certstack_x509s(struct cert_stack *stack, STACK_OF(X509) *x509s)
+{
+	if (stack->x509s != NULL) {
+		sk_X509_free(stack->x509s);
+	}
+	stack->x509s = x509s;
+}
+
+void
+set_certstack_metas(struct cert_stack *stack, struct rpki_uri *uri,
+	struct resources *resources)
+{
+	while (!SLIST_EMPTY(&stack->metas)) {
+		remove_first_meta_do_nothing(stack);
+	}
+
+	struct metadata_node *meta;
+	meta = pmalloc(sizeof(struct metadata_node));
+	meta->uri = uri_refget(uri);
+	meta->resources = resources;
+	serial_numbers_init(&meta->serials);
+	SLIST_INSERT_HEAD(&stack->metas, meta, next);
+}
+
+static void
+serial_cleanup(struct serial_number *serial)
+{
+	BN_free(serial->number);
+	free(serial->file);
+}
+
+
+void remove_first_meta_do_nothing(struct cert_stack *stack)
+{
+	struct metadata_node *meta;
+	meta = SLIST_FIRST(&stack->metas);
+	SLIST_REMOVE_HEAD(&stack->metas, next);
+	uri_refput(meta->uri);
+	serial_numbers_cleanup(&meta->serials, serial_cleanup);
+	free(meta);
+}
+
 int
 certstack_create(struct cert_stack **result)
 {
@@ -125,18 +168,12 @@ defer_destroy(struct defer_node *defer)
 	free(defer);
 }
 
-static void
-serial_cleanup(struct serial_number *serial)
-{
-	BN_free(serial->number);
-	free(serial->file);
-}
 
 static void
 meta_destroy(struct metadata_node *meta)
 {
 	uri_refput(meta->uri);
-	resources_destroy(meta->resources);
+	// resources_destroy(meta->resources);
 	serial_numbers_cleanup(&meta->serials, serial_cleanup);
 	free(meta);
 }
@@ -158,7 +195,8 @@ certstack_destroy(struct cert_stack *stack)
 	pr_val_debug("Deleted %u deferred certificates.", stack_size);
 
 	pr_val_debug("Deleting %d stacked x509s.", sk_X509_num(stack->x509s));
-	sk_X509_pop_free(stack->x509s, X509_free);
+	// sk_X509_pop_free(stack->x509s, X509_free);
+	sk_X509_free(stack->x509s);
 
 	stack_size = 0;
 	while (!SLIST_EMPTY(&stack->metas)) {
@@ -181,6 +219,7 @@ deferstack_push(struct cert_stack *stack, struct deferred_cert *deferred)
 
 	node->type = DNT_CERT;
 	node->deferred = *deferred;
+	node->deferred.is_downloaded = deferred->is_downloaded;
 	uri_refget(deferred->uri);
 	rpp_refget(deferred->pp);
 	SLIST_INSERT_HEAD(&stack->defers, node, next);
@@ -195,7 +234,7 @@ x509stack_pop(struct cert_stack *stack)
 	cert = sk_X509_pop(stack->x509s);
 	if (cert == NULL)
 		pr_crit("Attempted to pop empty X509 stack");
-	X509_free(cert);
+	// X509_free(cert);
 
 	meta = SLIST_FIRST(&stack->metas);
 	if (meta == NULL)
@@ -223,7 +262,6 @@ again:	node = SLIST_FIRST(&stack->defers);
 		defer_destroy(node);
 		goto again;
 	}
-
 	*result = node->deferred;
 	uri_refget(node->deferred.uri);
 	rpp_refget(node->deferred.pp);
@@ -239,7 +277,7 @@ deferstack_is_empty(struct cert_stack *stack)
 	return SLIST_EMPTY(&stack->defers);
 }
 
-static int
+int
 init_resources(X509 *x509, enum rpki_policy policy, enum cert_type type,
     struct resources **_result)
 {
@@ -283,6 +321,24 @@ create_separator(void)
 	return result;
 }
 
+int
+set_rpp_metadata(struct rpp *rpp, struct rpki_uri *uri, X509 *x509,
+    enum rpki_policy policy, enum cert_type type)
+{
+	int error;
+
+	rpp->uri = uri_refget(uri);
+
+	error = init_resources(x509, policy, type, &rpp->resources);
+	if (error)
+		goto cleanup;
+	return 0;
+
+cleanup:
+	uri_refput(rpp->uri);
+	return error;
+}
+
 /** Steals ownership of @x509 on success. */
 int
 x509stack_push(struct cert_stack *stack, struct rpki_uri *uri, X509 *x509,
@@ -302,8 +358,8 @@ x509stack_push(struct cert_stack *stack, struct rpki_uri *uri, X509 *x509,
 	if (error)
 		goto cleanup_serial;
 
-	defer_separator = create_separator();
-
+	// defer_separator = create_separator();
+	
 	ok = sk_X509_push(stack->x509s, x509);
 	if (ok <= 0) {
 		error = val_crypto_err(
@@ -311,7 +367,7 @@ x509stack_push(struct cert_stack *stack, struct rpki_uri *uri, X509 *x509,
 		goto destroy_separator;
 	}
 
-	SLIST_INSERT_HEAD(&stack->defers, defer_separator, next);
+	// SLIST_INSERT_HEAD(&stack->defers, defer_separator, next);
 	SLIST_INSERT_HEAD(&stack->metas, meta, next);
 
 	return 0;

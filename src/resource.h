@@ -21,7 +21,22 @@ enum rpki_policy {
 
 int get_addr_family(OCTET_STRING_t *);
 
-struct resources;
+/* The resources we extracted from one certificate. */
+struct resources {
+	struct resources_ipv4 *ip4s;
+	struct resources_ipv6 *ip6s;
+	struct resources_asn *asns;
+	enum rpki_policy policy;
+	/**
+	 * Should we ban the embedded certificate from defining its own
+	 * resources? (Otherwise it's only allowed to inherit them.)
+	 *
+	 * This should not be implemented as a separate policy, because @policy
+	 * still has to decide whether the certificate is allowed to contain
+	 * classic or revised extensions.
+	 */
+	bool force_inherit;
+};
 
 struct resources *resources_create(enum rpki_policy, bool);
 void resources_destroy(struct resources *);

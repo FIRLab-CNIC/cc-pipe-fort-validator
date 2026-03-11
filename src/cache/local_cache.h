@@ -17,6 +17,9 @@ void cache_destroy(struct rpki_cache *);
 /* Downloads @uri into the cache */
 int cache_download(struct rpki_cache *, struct rpki_uri *uri, bool *);
 
+/* Checks if URI was recently downloaded without triggering download */
+bool cache_was_recently_downloaded(struct rpki_cache *, struct rpki_uri *uri);
+
 /*
  * The callback should return
  *

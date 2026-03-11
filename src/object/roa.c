@@ -5,6 +5,9 @@
 #include "log.h"
 #include "object/signed_object.h"
 #include "thread_var.h"
+#include "object/certificate.h"
+#include <time.h>
+#include <pthread.h>
 
 static int
 decode_roa(struct signed_object *sobj, struct RouteOriginAttestation **result)
@@ -200,6 +203,7 @@ __handle_roa(struct RouteOriginAttestation *roa, struct resources *parent)
 		block = roa->ipAddrBlocks.list.array[b];
 		if (block == NULL) {
 			error = pr_val_err("Address block array element is NULL.");
+			pr_val_debug("}");
 			goto ip_error;
 		}
 
@@ -277,6 +281,7 @@ roa_traverse(struct rpki_uri *uri, struct rpp *pp)
 	error = signed_object_validate(&sobj, &arcs, &ee);
 	if (error)
 		goto revert_args;
+	
 	error = __handle_roa(roa, ee.res);
 	if (error)
 		goto revert_args;
@@ -291,5 +296,6 @@ revert_sobj:
 revert_log:
 	fnstack_pop();
 	pr_val_debug("}");
+
 	return error;
 }

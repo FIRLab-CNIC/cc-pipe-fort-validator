@@ -11,10 +11,15 @@
 #include "rtr/db/deltas_array.h"
 #include "rtr/pdu.h"
 #include "slurm/slurm_loader.h"
-
+#include "object/certificate.h"
 struct vrp_node {
 	struct delta_vrp delta;
 	SLIST_ENTRY(vrp_node) next;
+};
+
+struct vrp_node_hash {
+	struct delta_vrp delta;
+	UT_hash_handle hh;
 };
 
 struct rk_node {
@@ -27,55 +32,36 @@ SLIST_HEAD(vrp_slist, vrp_node);
 SLIST_HEAD(rk_slist, rk_node);
 
 struct sorted_lists {
+	struct vrp_node_hash *vrp_hash;
 	struct vrp_slist prefixes;
 	struct rk_slist router_keys;
 };
 
-struct state {
-	/**
-	 * All the current valid ROAs.
-	 *
-	 * Can be NULL, so handle gracefully.
-	 * (We use this to know we're supposed to generate a @deltas entry
-	 * during the current iteration.)
-	 */
-	struct db_table *base;
-	/** DB changes to @base over time. */
-	struct deltas_array *deltas;
+void add_vrp_to_hash(struct vrp_node_hash **table, struct vrp_node_hash *dv) {
+    HASH_ADD(hh, *table, delta.vrp, sizeof(struct vrp), dv);
+}
 
-	/*
-	 * Last valid SLURM applied to base.
-	 *
-	 * Doesn't need locking, because the only writer is also the only
-	 * reader.
-	 */
-	struct db_slurm *slurm;
+ struct vrp_node_hash * find_vrp_in_hash(struct vrp_node_hash **table, struct delta_vrp *dv) {
+	struct vrp_node_hash *result = NULL;
+    HASH_FIND(hh, *table, &dv->vrp, sizeof(struct vrp), result);
+	return result;
+}
 
-	/*
-	 * This is the serial number of base.
-	 *
-	 * At least one RTR client implementation (Cloudflare's rpki-rtr-client)
-	 * malfunctions if the validator uses zero as the first serial, so this
-	 * value behaves as follows:
-	 *
-	 * serial = 0. After every successful validation cycle, serial++.
-	 *
-	 * Do not use this value to check whether we already finished our first
-	 * validation. (Use base != NULL for that.) Zero is totally a valid
-	 * serial, particularly when the integer wraps.
-	 *
-	 * TODO (fine) this should probably be moved to struct db_table.
-	 */
-	serial_t serial;
-	uint16_t v0_session_id;
-	uint16_t v1_session_id;
-};
+void remove_vrp_from_hash(struct vrp_node_hash **table,  struct delta_vrp *dv) {
+	struct vrp_node_hash *result = NULL;
+    HASH_FIND(hh, *table, &dv->vrp, sizeof(struct vrp), result);
+	if (result != NULL) {
+		HASH_DELETE(hh, *table, result);
+		free(result);
+	}
+}
 
-static struct state state;
+
+struct state state;
 
 /** Protects @state.base, @state.deltas and @state.serial. */
-static pthread_rwlock_t state_lock;
-
+pthread_rwlock_t state_lock;
+extern struct mpscq *cc_pipe_queue;
 int
 vrps_init(void)
 {
@@ -201,38 +187,39 @@ __vrps_update(bool *changed)
 	if (new_base == NULL)
 		return EINVAL;
 
-	error = slurm_apply(new_base, &state.slurm);
-	if (error) {
-		db_table_destroy(new_base);
-		return error;
-	}
+	// error = slurm_apply(new_base, &state.slurm);
+	// if (error) {
+	// 	db_table_destroy(new_base);
+	// 	return error;
+	// }
 
-	/*
-	 * This is done after the validation, not during it, to prevent
-	 * duplicate ROAs.
-	 */
-	output_print_data(new_base);
+	// /*
+	//  * This is done after the validation, not during it, to prevent
+	//  * duplicate ROAs.
+	//  */
+	// output_print_data(new_base);
 
-	if (old_base != NULL) {
-		new_deltas = compute_deltas(old_base, new_base);
-		if (new_deltas == NULL) {
-			db_table_destroy(new_base);
-			return 0;
-		}
-	}
+	db_table_destroy(new_base);
+	// if (old_base != NULL) {
+	// 	new_deltas = compute_deltas(old_base, new_base);
+	// 	if (new_deltas == NULL) {
+	// 		db_table_destroy(new_base);
+	// 		return 0;
+	// 	}
+	// }
 
-	rwlock_write_lock(&state_lock);
-	state.base = new_base;
-	state.serial++;
-	if (new_deltas != NULL)
-		/* Ownership transferred */
-		darray_add(state.deltas, new_deltas);
-	rwlock_unlock(&state_lock);
+	// rwlock_write_lock(&state_lock);
+	// state.base = new_base;
+	// state.serial++;
+	// if (new_deltas != NULL)
+	// 	/* Ownership transferred */
+	// 	darray_add(state.deltas, new_deltas);
+	// rwlock_unlock(&state_lock);
 
-	if (old_base != NULL)
-		db_table_destroy(old_base);
-	if (changed != NULL)
-		*changed = true;
+	// if (old_base != NULL)
+	// 	db_table_destroy(old_base);
+	// if (changed != NULL)
+	// 	*changed = true;
 
 	return 0;
 }
@@ -249,7 +236,10 @@ __vrps_update(bool *changed)
  */
 int
 vrps_update(bool *changed)
-{
+{	
+	pr_op_warn("Starting a validation run at timepoint: %ld",get_current_ts());
+	struct FFIMessage* message = create_validation_run_start_message();
+	mpscq_enqueue(cc_pipe_queue, message);
 	time_t start, finish;
 	unsigned int roas, rks;
 	serial_t serial;
@@ -278,7 +268,7 @@ vrps_update(bool *changed)
 		pr_op_info("- Serial: %u", serial);
 	if (start != ((time_t) -1) && finish != ((time_t) -1))
 		pr_op_info("- Real execution time: %.0lfs", difftime(finish, start));
-
+	pr_op_warn("Validation run finished at timepoint: %ld",get_current_ts());
 	return error;
 }
 
@@ -340,6 +330,25 @@ vrp_ovrd_remove(struct delta_vrp const *delta, void *arg)
 }
 
 static int
+vrp_ovrd_remove_hash(struct delta_vrp const *delta, void *arg)
+{
+	struct sorted_lists *lists = arg;
+	struct vrp_node_hash *ptr;
+
+	struct vrp_node_hash *result = find_vrp_in_hash(&lists->vrp_hash, delta);
+	if (result != NULL && result->delta.flags != delta->flags) {
+		remove_vrp_from_hash(&lists->vrp_hash, delta);
+		return 0;
+	}
+	else {
+		ptr = pmalloc(sizeof(struct vrp_node_hash));
+		ptr->delta = *delta;
+		add_vrp_to_hash(&lists->vrp_hash, ptr);
+	}
+	return 0;
+}
+
+static int
 router_key_ovrd_remove(struct delta_router_key const *delta, void *arg)
 {
 	struct sorted_lists *lists = arg;
@@ -371,7 +380,7 @@ router_key_ovrd_remove(struct delta_router_key const *delta, void *arg)
 static int
 __deltas_foreach(struct deltas *deltas, void *arg)
 {
-	return deltas_foreach(deltas, vrp_ovrd_remove, router_key_ovrd_remove,
+	return deltas_foreach(deltas, vrp_ovrd_remove_hash, router_key_ovrd_remove,
 	    arg);
 }
 
@@ -391,8 +400,11 @@ vrps_foreach_delta_since(serial_t from, serial_t *to,
     void *arg)
 {
 	struct sorted_lists filtered_lists;
-	struct vrp_node *vnode;
+	struct vrp_node_hash *vnode;
+	struct vrp_node_hash *tmp;
 	struct rk_node *rnode;
+	struct vrp_node_hash *table = NULL;
+
 	int error;
 
 	error = rwlock_read_lock(&state_lock);
@@ -434,18 +446,25 @@ vrps_foreach_delta_since(serial_t from, serial_t *to,
 	 */
 	SLIST_INIT(&filtered_lists.prefixes);
 	SLIST_INIT(&filtered_lists.router_keys);
+	filtered_lists.vrp_hash = NULL;
 
 	error = darray_foreach_since(state.deltas, state.serial - from,
 	    __deltas_foreach, &filtered_lists);
 	if (error)
 		goto release_list;
-
 	/* Now do the corresponding callback on the filtered deltas */
-	SLIST_FOREACH(vnode, &filtered_lists.prefixes, next) {
+	// SLIST_FOREACH(vnode, &filtered_lists.prefixes, next) {
+	// 	error = vrp_cb(&vnode->delta, arg);
+	// 	if (error)
+	// 		break;
+	// }
+	table = filtered_lists.vrp_hash;
+	HASH_ITER(hh, table, vnode, tmp) {
 		error = vrp_cb(&vnode->delta, arg);
 		if (error)
 			break;
 	}
+
 	SLIST_FOREACH(rnode, &filtered_lists.router_keys, next) {
 		error = rk_cb(&rnode->delta, arg);
 		if (error)
@@ -453,9 +472,15 @@ vrps_foreach_delta_since(serial_t from, serial_t *to,
 	}
 
 release_list:
-	while (!SLIST_EMPTY(&filtered_lists.prefixes)) {
-		vnode = filtered_lists.prefixes.slh_first;
-		SLIST_REMOVE_HEAD(&filtered_lists.prefixes, next);
+	// while (!SLIST_EMPTY(&filtered_lists.prefixes)) {
+	// 	vnode = filtered_lists.prefixes.slh_first;
+	// 	SLIST_REMOVE_HEAD(&filtered_lists.prefixes, next);
+	// 	free(vnode);
+	// }
+	table = filtered_lists.vrp_hash;
+
+	HASH_ITER(hh, table, vnode, tmp) {
+		HASH_DEL(filtered_lists.vrp_hash, vnode);
 		free(vnode);
 	}
 	while (!SLIST_EMPTY(&filtered_lists.router_keys)) {

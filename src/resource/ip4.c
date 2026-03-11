@@ -2,10 +2,6 @@
 
 #include "sorted_array.h"
 
-struct r4_node {
-	uint32_t min; /* This is an IPv4 address in host byte order */
-	uint32_t max; /* This is an IPv4 address in host byte order */
-};
 
 static enum sarray_comparison
 r4_cmp(void const *arg1, void const *arg2)

@@ -1,11 +1,18 @@
 #ifndef SRC_OBJECT_CERTIFICATE_H_
 #define SRC_OBJECT_CERTIFICATE_H_
 
+#include <stdbool.h>
+
 #include "asn1/asn1c/ANY.h"
 #include "asn1/asn1c/SignatureValue.h"
 #include "certificate_refs.h"
 #include "resource.h"
 
+/* Forward declarations */
+struct sia_uris {
+	struct uri_list rpp;
+	struct rpki_uri *mft;
+};
 /* Certificate types in the RPKI */
 enum cert_type {
 	CERTYPE_TA,		/* Trust Anchor */
@@ -54,7 +61,14 @@ int certificate_validate_extensions_bgpsec(X509 *, unsigned char **,
  * CAs and EEs can access it.
  */
 int certificate_validate_aia(struct rpki_uri *, X509 *);
-
-int certificate_traverse(struct rpp *, struct rpki_uri *);
-
+int certificate_do_validate(
+    struct rpp *,
+    struct rpki_uri *,
+    X509 **,
+    enum cert_type *,
+    enum rpki_policy *,
+    struct sia_uris *
+   );
+int certificate_traverse(struct rpp *, struct rpki_uri *,struct sia_uris ,X509*,enum rpki_policy ,enum cert_type );
+int certificate_load(struct rpki_uri *uri, X509 **result);
 #endif /* SRC_OBJECT_CERTIFICATE_H_ */
