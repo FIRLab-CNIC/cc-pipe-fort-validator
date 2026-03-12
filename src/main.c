@@ -70,6 +70,9 @@ void cc_pipe_listerer()
 		{	
 			if (msg->message_type == (uint8_t)0)
 			{
+				rwlock_write_lock(&state_lock);
+				darray_validation_run_start(state.deltas);
+				rwlock_unlock(&state_lock);
 				validation_run_start(sharding_controller);
 			}
 			handle_message(manager, msg);

@@ -415,7 +415,7 @@ static const struct option_field options[] = {
 		.name = "server.deltas.lifetime",
 		.type = &gt_uint,
 		.offset = offsetof(struct rpki_config, server.deltas_lifetime),
-		.doc = "Number of iterations the deltas will be stored.",
+		.doc = "Number of validation runs whose deltas will be stored.",
 		.min = 0,
 		.max = UINT_MAX,
 	},

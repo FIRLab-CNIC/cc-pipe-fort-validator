@@ -10,6 +10,7 @@ struct deltas_array *darray_create(void);
 void darray_destroy(struct deltas_array *);
 
 unsigned int darray_len(struct deltas_array *);
+void darray_validation_run_start(struct deltas_array *);
 void darray_add(struct deltas_array *, struct deltas *);
 void darray_clear(struct deltas_array *);
 
